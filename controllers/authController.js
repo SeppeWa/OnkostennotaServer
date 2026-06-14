@@ -57,7 +57,7 @@ export const login = async (req, res) => {
 
 export const adminCreateUser = async (req, res) => {
   const { naam, email, wachtwoord, role } = req.body;
-  const allowedRoles = ["gebruiker", "kassier"];
+  const allowedRoles = ["gebruiker", "kassier", "hoofdleiding"];
 
   if (role && !allowedRoles.includes(role)) {
     return res.status(400).json({ message: "Ongeldige rol" });
@@ -154,7 +154,7 @@ export const updateGebruikerRole = async (req, res) => {
   const { id } = req.params;
   const { role } = req.body;
 
-  const allowedRoles = ["gebruiker", "kassier", "admin"];
+  const allowedRoles = ["gebruiker", "kassier", "hoofdleiding", "admin"];
   if (!allowedRoles.includes(role)) {
     return res.status(400).json({ message: "Ongeldige rol" });
   }

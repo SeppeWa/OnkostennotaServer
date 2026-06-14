@@ -31,8 +31,10 @@ export const requireRoles = (...allowedRoles) => {
  * Convenience helpers
  */
 export const requireAdmin = requireRoles("admin");
+export const requireHoofdleiding = requireRoles("hoofdleiding");
 export const requireKassier = requireRoles("kassier");
 export const requireAdminOfKassier = requireRoles("admin", "kassier");
+export const requireTodoManager = requireRoles("admin", "hoofdleiding");
 
 /**
  * Multi-tenant helper:

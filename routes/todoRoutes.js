@@ -6,33 +6,42 @@ import {
   removeTodo,
   getTodoGebruikers,
   getTodoBestuurstaken,
+  getBestuurstakenOverzicht,
   addBestuurstaak,
   removeBestuurstaak,
   updateBestuurstaakGebruikers,
+  updateGebruikerBestuurstaken,
 } from "../controllers/todoController.js";
 import { authenticate } from "../controllers/authController.js";
-import { requireAdmin } from "../middleware/auth.js";
+import { requireTodoManager } from "../middleware/auth.js";
 
 const router = express.Router();
 
 router.get("/gebruikers", authenticate, getTodoGebruikers);
 router.get("/bestuurstaken", authenticate, getTodoBestuurstaken);
-router.post("/bestuurstaken", authenticate, requireAdmin, addBestuurstaak);
+router.get("/bestuurstaken/overzicht", authenticate, getBestuurstakenOverzicht);
+router.post("/bestuurstaken", authenticate, requireTodoManager, addBestuurstaak);
+router.put(
+  "/bestuurstaken/gebruiker/:gebruikerId",
+  authenticate,
+  requireTodoManager,
+  updateGebruikerBestuurstaken,
+);
 router.put(
   "/bestuurstaken/:id/gebruikers",
   authenticate,
-  requireAdmin,
+  requireTodoManager,
   updateBestuurstaakGebruikers,
 );
 router.delete(
   "/bestuurstaken/:id",
   authenticate,
-  requireAdmin,
+  requireTodoManager,
   removeBestuurstaak,
 );
 router.get("/", authenticate, getAllTodosActive);
-router.post("/", authenticate, addTodo);
+router.post("/", authenticate, requireTodoManager, addTodo);
 router.put("/:id/status", authenticate, updateStatusTodo);
-router.put("/:id/delete", authenticate, removeTodo);
+router.put("/:id/delete", authenticate, requireTodoManager, removeTodo);
 
 export default router;
