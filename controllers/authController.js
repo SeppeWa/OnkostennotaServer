@@ -1,8 +1,9 @@
 import pool from "../config/db.js";
 import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
+import { getRequiredEnv } from "../config/env.js";
 
-const JWT_SECRET = process.env.JWT_SECRET;
+const getJwtSecret = () => getRequiredEnv("JWT_SECRET");
 
 export const login = async (req, res) => {
   const { email, wachtwoord } = req.body;
@@ -35,7 +36,7 @@ export const login = async (req, res) => {
         role: gebruiker.role,
         organisatieId: gebruiker.organisatieId,
       },
-      JWT_SECRET,
+      getJwtSecret(),
       { expiresIn: "1d" },
     );
 
@@ -124,7 +125,7 @@ export const authenticate = (req, res, next) => {
 
   const token = authHeader.split(" ")[1];
   try {
-    const decoded = jwt.verify(token, JWT_SECRET);
+    const decoded = jwt.verify(token, getJwtSecret());
     req.user = decoded;
     next();
   } catch (err) {

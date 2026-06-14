@@ -1,6 +1,5 @@
 // scripts/seedAdmin.js
-import dotenv from "dotenv";
-dotenv.config();
+import "../config/env.js";
 
 import pool from "../config/db.js";
 import bcrypt from "bcrypt";
