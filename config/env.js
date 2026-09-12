@@ -18,3 +18,8 @@ export const getRequiredEnv = (name) => {
 
   return value;
 };
+
+export const getOptionalEnv = (name, fallback = "") => {
+  const value = process.env[name];
+  return value && value.trim() ? value.trim() : fallback;
+};

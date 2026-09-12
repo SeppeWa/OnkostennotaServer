@@ -1,9 +1,11 @@
 import "../config/env.js";
 import pool from "../config/db.js";
+import {
+  FIXED_BESTUURSTAKEN,
+  ensureFixedBestuurstakenForOrganisatie,
+} from "../config/bestuurstaken.js";
 
 const databaseName = process.env.DB_NAME;
-
-const FIXED_BESTUURSTAKEN = ["-9", "-12", "-16", "+16", "kassier", "fixers"];
 
 const query = (sql, params = []) => pool.query(sql, params);
 
@@ -332,20 +334,7 @@ const ensureFixedBestuurstaken = async () => {
   const [organisaties] = await query("SELECT id FROM organisaties ORDER BY id ASC");
 
   for (const organisatie of organisaties) {
-    for (const naam of FIXED_BESTUURSTAKEN) {
-      await query(
-        `INSERT INTO bestuurstaken (organisatieId, naam, isDeleted)
-         SELECT ?, ?, 0
-         WHERE NOT EXISTS (
-           SELECT 1
-           FROM bestuurstaken
-           WHERE organisatieId = ?
-             AND naam = ?
-             AND isDeleted = 0
-         )`,
-        [organisatie.id, naam, organisatie.id, naam],
-      );
-    }
+    await ensureFixedBestuurstakenForOrganisatie(pool, organisatie.id);
   }
 };
 

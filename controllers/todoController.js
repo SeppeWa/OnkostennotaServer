@@ -1,11 +1,13 @@
 import pool from "../config/db.js";
+import {
+  FIXED_BESTUURSTAKEN,
+  ensureFixedBestuurstakenForOrganisatie,
+} from "../config/bestuurstaken.js";
 
 const TODO_STATUS = {
   ACTIEF: "ACTIEF",
   AFGEROND: "AFGEROND",
 };
-
-const FIXED_BESTUURSTAKEN = ["-9", "-12", "-16", "+16", "kassier", "fixers"];
 
 const TODO_MANAGER_ROLES = new Set(["admin", "hoofdleiding"]);
 
@@ -58,23 +60,6 @@ const normalizeTodoRow = (row) => {
     gebruikerIds: assignedGebruikers.map((item) => item.gebruikerId),
     bestuurstaakIds: assignedBestuurstaken.map((item) => item.id),
   };
-};
-
-const ensureFixedBestuurstakenForOrganisatie = async (executor, organisatieId) => {
-  for (const naam of FIXED_BESTUURSTAKEN) {
-    await executor.query(
-      `INSERT INTO bestuurstaken (organisatieId, naam, isDeleted)
-       SELECT ?, ?, 0
-       WHERE NOT EXISTS (
-         SELECT 1
-         FROM bestuurstaken
-         WHERE organisatieId = ?
-           AND naam = ?
-           AND isDeleted = 0
-       )`,
-      [organisatieId, naam, organisatieId, naam],
-    );
-  }
 };
 
 const todoSelect = `

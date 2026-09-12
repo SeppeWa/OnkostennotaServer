@@ -6,17 +6,27 @@ import {
   authenticate,
   getAllGebruikers,
   updateGebruikerRole,
+  forgotPassword,
+  verifyResetToken,
+  resetPassword,
 } from "../controllers/authController.js";
 
 const router = express.Router();
 
-import { requireAdmin } from "../middleware/auth.js";
+import { requireAdmin, requireTodoManager } from "../middleware/auth.js";
 
 router.post("/login", login);
+router.post("/forgot-password", forgotPassword);
+router.get("/reset-password", verifyResetToken);
+router.post("/reset-password", resetPassword);
 
-// Admin routes (beveiligd met authenticate)
-router.post("/admin/create-user", authenticate, requireAdmin, adminCreateUser);
-router.get("/gebruikers", authenticate, requireAdmin, getAllGebruikers);
+router.post(
+  "/admin/create-user",
+  authenticate,
+  requireTodoManager,
+  adminCreateUser,
+);
+router.get("/gebruikers", authenticate, requireTodoManager, getAllGebruikers);
 router.put(
   "/gebruikers/:id/role",
   authenticate,
@@ -27,7 +37,7 @@ router.put(
 router.put(
   "/gebruikers/:id/delete",
   authenticate,
-  requireAdmin,
+  requireTodoManager,
   adminDeleteUser,
 );
 
