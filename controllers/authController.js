@@ -191,8 +191,19 @@ export const authenticate = async (req, res, next) => {
     return res.status(401).json({ message: "Geen token meegegeven" });
 
   const token = authHeader.split(" ")[1];
+  let decoded;
   try {
-    const decoded = jwt.verify(token, getJwtSecret());
+    decoded = jwt.verify(token, getJwtSecret());
+  } catch (err) {
+    if (err instanceof jwt.JsonWebTokenError) {
+      // Ook TokenExpiredError (subklasse): verlopen of met ander JWT_SECRET ondertekend.
+      return res.status(401).json({ message: "Ongeldige token" });
+    }
+    console.error("Token verifiëren mislukt:", err);
+    return res.status(500).json({ message: "Server error" });
+  }
+
+  try {
     const email = String(decoded.email || "").trim().toLowerCase();
     const [accounts] = await pool.query(
       `SELECT gebruikerId, email, role, organisatieId, isDeleted
@@ -226,7 +237,8 @@ export const authenticate = async (req, res, next) => {
     };
     next();
   } catch (err) {
-    return res.status(401).json({ message: "Ongeldige token" });
+    console.error("Authenticatie mislukt:", err);
+    return res.status(500).json({ message: "Server error" });
   }
 };
 

@@ -16,6 +16,7 @@ import todoroutes from "./routes/todoRoutes.js";
 import calendarroutes from "./routes/calendarRoutes.js";
 import kuislijstRoutes from "./routes/kuislijstRoutes.js";
 import ledenlijstRoutes from "./routes/ledenlijstRoutes.js";
+import poefRoutes from "./routes/poefRoutes.js";
 import cors from "cors";
 
 const app = express();
@@ -62,6 +63,7 @@ app.use("/api/todo", todoroutes);
 app.use("/api/calendar", calendarroutes);
 app.use("/api/kuislijst", kuislijstRoutes);
 app.use("/api/ledenlijst", ledenlijstRoutes);
+app.use("/api/poef", poefRoutes);
 
 app.get("/", (_req, res) => {
   res.send("Server is running...");

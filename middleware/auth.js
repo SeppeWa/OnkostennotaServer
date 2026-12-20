@@ -1,4 +1,5 @@
 import { userHasRole } from "../config/roles.js";
+import { heeftPoefToegang } from "../config/poef.js";
 
 /**
  * Require that a user is authenticated (req.user must exist).
@@ -35,6 +36,24 @@ export const requireHoofdleiding = requireRoles("hoofdleiding");
 export const requireKassier = requireRoles("kassier");
 export const requireAdminOfKassier = requireRoles("admin", "kassier");
 export const requireTodoManager = requireRoles("admin", "hoofdleiding");
+
+/**
+ * Poef: admins en wie de bestuurstaak "Drankverantwoordelijke" heeft.
+ */
+export const requirePoefBeheerder = async (req, res, next) => {
+  if (!req.user) {
+    return res.status(401).json({ message: "Niet ingelogd" });
+  }
+  try {
+    if (!(await heeftPoefToegang(req.user))) {
+      return res.status(403).json({ message: "Toegang geweigerd" });
+    }
+    next();
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: "Server error" });
+  }
+};
 
 /**
  * Multi-tenant helper:

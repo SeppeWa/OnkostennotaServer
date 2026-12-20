@@ -64,33 +64,106 @@ const execute = async (runner, sql, params = []) => {
   }
 };
 
+// Fouten waarbij de verbinding met de database zelf mislukte (netwerk, pooler,
+// time-out). Die zijn vaak tijdelijk; een tweede poging lukt meestal wel.
+const CONNECTION_ERROR_CODES = new Set([
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ETIMEDOUT",
+  "EPIPE",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "57P01", // admin_shutdown
+  "08000",
+  "08001",
+  "08003",
+  "08004",
+  "08006",
+]);
+
+export const isConnectionError = (error) =>
+  CONNECTION_ERROR_CODES.has(error?.code) ||
+  /connection terminated|timeout exceeded when trying to connect|connection timeout/i.test(
+    error?.message || "",
+  );
+
+const RETRY_DELAY_MS = 400;
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Een verbinding openen mag altijd opnieuw: er is dan nog niets uitgevoerd.
+const connectWithRetry = async () => {
+  try {
+    return await pool.connect();
+  } catch (error) {
+    if (!isConnectionError(error)) throw error;
+    console.warn(`DB-verbinding mislukt (${error.message}), nieuwe poging...`);
+    await wait(RETRY_DELAY_MS);
+    return pool.connect();
+  }
+};
+
+// Alleen leesquery's worden bij een verbroken verbinding herhaald. Een INSERT,
+// UPDATE of DELETE nooit: die kan al uitgevoerd zijn en zou dan dubbel gebeuren.
+const isReadOnly = (sql) => /^\s*select\b/i.test(sql) && !/\bfor\s+update\b/i.test(sql);
+
+const runOnce = async (sql, params) => {
+  const client = await connectWithRetry();
+  let broken = false;
+  try {
+    return await execute(client, sql, params);
+  } catch (error) {
+    broken = isConnectionError(error);
+    throw error;
+  } finally {
+    // Een kapotte verbinding niet teruggeven aan de pool, maar weggooien.
+    client.release(broken || undefined);
+  }
+};
+
 const database = {
-  query(sql, params) {
-    return execute(pool, sql, params);
+  async query(sql, params) {
+    try {
+      return await runOnce(sql, params);
+    } catch (error) {
+      if (!isConnectionError(error) || !isReadOnly(sql)) throw error;
+      console.warn(`DB-verbinding verbroken tijdens leesquery (${error.message}), nieuwe poging...`);
+      await wait(RETRY_DELAY_MS);
+      return runOnce(sql, params);
+    }
   },
 
   async getConnection() {
-    const client = await pool.connect();
+    const client = await connectWithRetry();
     let released = false;
+    let broken = false;
+
+    const track = async (promise) => {
+      try {
+        return await promise;
+      } catch (error) {
+        if (isConnectionError(error)) broken = true;
+        throw error;
+      }
+    };
 
     const release = () => {
       if (released) return;
       released = true;
-      client.release();
+      client.release(broken || undefined);
     };
 
     return {
       query(sql, params) {
-        return execute(client, sql, params);
+        return track(execute(client, sql, params));
       },
       async beginTransaction() {
-        await client.query("BEGIN");
+        await track(client.query("BEGIN"));
       },
       async commit() {
-        await client.query("COMMIT");
+        await track(client.query("COMMIT"));
       },
       async rollback() {
-        await client.query("ROLLBACK");
+        await track(client.query("ROLLBACK"));
       },
       release,
     };
