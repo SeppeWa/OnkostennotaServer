@@ -1,25 +1,27 @@
 import pool from "./db.js";
+import { ensureGebruikerRollen } from "./roles.js";
+
+export { ensureGebruikerRollen };
+
+export const ensureLedenlijstTables = async () => {
+  await pool.query(
+    "ALTER TABLE leden ADD COLUMN IF NOT EXISTS telefoon VARCHAR(40) NOT NULL DEFAULT ''",
+  );
+  await pool.query("ALTER TABLE leden ALTER COLUMN postcode TYPE VARCHAR(32)");
+  await pool.query("ALTER TABLE leden ALTER COLUMN postcode SET DEFAULT ''");
+};
+
+export const ensureOnkostenPaymentColumns = async () => {
+  await pool.query(
+    "ALTER TABLE onkostennotas ADD COLUMN IF NOT EXISTS betaaldDoorId INTEGER",
+  );
+};
 
 export const ensurePasswordResetColumns = async () => {
-  const [cols] = await pool.query(
-    `SELECT COLUMN_NAME
-     FROM INFORMATION_SCHEMA.COLUMNS
-     WHERE TABLE_SCHEMA = DATABASE()
-       AND TABLE_NAME = 'gebruikers'
-       AND COLUMN_NAME IN ('resetTokenHash', 'resetTokenExpires')`,
+  await pool.query(
+    "ALTER TABLE gebruikers ADD COLUMN IF NOT EXISTS resetTokenHash VARCHAR(64)",
   );
-
-  const names = new Set(cols.map((col) => col.COLUMN_NAME));
-
-  if (!names.has("resetTokenHash")) {
-    await pool.query(
-      "ALTER TABLE gebruikers ADD COLUMN resetTokenHash VARCHAR(64) NULL",
-    );
-  }
-
-  if (!names.has("resetTokenExpires")) {
-    await pool.query(
-      "ALTER TABLE gebruikers ADD COLUMN resetTokenExpires DATETIME NULL",
-    );
-  }
+  await pool.query(
+    "ALTER TABLE gebruikers ADD COLUMN IF NOT EXISTS resetTokenExpires TIMESTAMP",
+  );
 };

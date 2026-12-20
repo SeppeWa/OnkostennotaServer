@@ -2,6 +2,8 @@ import "../config/env.js";
 import bcrypt from "bcrypt";
 import pool from "../config/db.js";
 import { FIXED_BESTUURSTAKEN } from "../config/bestuurstaken.js";
+import { replaceRoles } from "../config/roles.js";
+import { ensureDatabase } from "../config/schema.js";
 
 const ORGANISATIE_NAAM = "KLJ Nieuwkerken";
 const PASSWORD = process.env.BESTUUR_SEED_PASSWORD || "azerty";
@@ -10,91 +12,98 @@ const USERS = [
   {
     naam: "Seppe Wauman",
     email: "seppe@kljnieuwkerken.be",
-    role: "hoofdleiding",
+    roles: ["hoofdleiding", "bestuur"],
     bestuurstaak: "Hoofdleiding",
   },
   {
     naam: "Wannes Feys",
     email: "wannes@kljnieuwkerken.be",
-    role: "gebruiker",
+    roles: ["hoofdleiding", "bestuur"],
+    bestuurstaak: "Hoofdleiding",
   },
   {
     naam: "Kyona Van Goethem",
     email: "kyona@kljnieuwkerken.be",
-    role: "gebruiker",
+    roles: ["leiding", "bestuur"],
   },
   {
     naam: "Marit Beck",
     email: "marit@kljnieuwkerken.be",
-    role: "gebruiker",
+    roles: ["leiding", "bestuur"],
   },
   {
     naam: "Teun Maes",
     email: "teun@kljnieuwkerken.be",
-    role: "kassier",
+    roles: ["leiding", "bestuur", "kassier"],
     bestuurstaak: "Kassier",
   },
   {
     naam: "Diego Maes",
     email: "diego@kljnieuwkerken.be",
-    role: "gebruiker",
+    roles: ["leiding", "bestuur"],
   },
   {
     naam: "Yoran Van Goethem",
     email: "yoran@kljnieuwkerken.be",
-    role: "gebruiker",
+    roles: ["leiding", "bestuur"],
   },
   {
     naam: "Lies Coucke",
     email: "lies@kljnieuwkerken.be",
-    role: "gebruiker",
+    roles: ["leiding", "bestuur"],
   },
   {
     naam: "Michiel Coucke",
     email: "michiel@kljnieuwkerken.be",
-    role: "gebruiker",
+    roles: ["leiding", "bestuur"],
   },
   {
     naam: "Arthur Cap",
     email: "arthur@kljnieuwkerken.be",
-    role: "gebruiker",
+    roles: ["leiding", "bestuur"],
   },
   {
     naam: "Emma Alluwé",
     email: "emmaa@kljnieuwkerken.be",
-    role: "gebruiker",
+    roles: ["leiding"],
   },
   {
     naam: "Emma Van Mullem",
     email: "emmav@kljnieuwkerken.be",
-    role: "gebruiker",
+    roles: ["leiding", "bestuur"],
   },
   {
     naam: "Wout Van Mullem",
     email: "wout@kljnieuwkerken.be",
-    role: "gebruiker",
+    roles: ["leiding", "bestuur"],
   },
   {
     naam: "Niels de Witte",
     email: "niels@kljnieuwkerken.be",
-    role: "gebruiker",
+    roles: ["leiding", "bestuur"],
   },
   {
     naam: "Corneel de Cauwer",
     email: "corneel@kljnieuwkerken.be",
-    role: "gebruiker",
+    roles: ["leiding", "bestuur"],
   },
   {
     naam: "Stien Alluwé",
     email: "stien@kljnieuwkerken.be",
-    role: "gebruiker",
+    roles: ["leiding", "bestuur"],
   },
   {
     naam: "Josefien Cap",
     email: "josefien@kljnieuwkerken.be",
-    role: "gebruiker",
+    roles: ["leiding", "bestuur"],
   },
 ];
+
+const primaryRole = (roles) => {
+  if (roles.includes("hoofdleiding")) return "hoofdleiding";
+  if (roles.includes("kassier")) return "kassier";
+  return "gebruiker";
+};
 
 const TEST_EMAILS = [
   "admin@kljnieuwkerken.be",
@@ -110,50 +119,7 @@ const deactivateOthers = process.argv.includes("--deactivate-others");
 const query = (sql, params = []) => pool.query(sql, params);
 
 const ensureTables = async () => {
-  await query(`
-    CREATE TABLE IF NOT EXISTS organisaties (
-      id INT NOT NULL AUTO_INCREMENT,
-      naam VARCHAR(255) NOT NULL,
-      PRIMARY KEY (id),
-      UNIQUE KEY uq_organisaties_naam (naam)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-  `);
-
-  await query(`
-    CREATE TABLE IF NOT EXISTS gebruikers (
-      gebruikerId INT NOT NULL AUTO_INCREMENT,
-      naam VARCHAR(255) NOT NULL,
-      email VARCHAR(255) NOT NULL,
-      wachtwoord VARCHAR(255) NOT NULL,
-      role ENUM('gebruiker', 'kassier', 'hoofdleiding', 'admin') NOT NULL DEFAULT 'gebruiker',
-      organisatieId INT NOT NULL,
-      isDeleted TINYINT(1) NOT NULL DEFAULT 0,
-      PRIMARY KEY (gebruikerId),
-      UNIQUE KEY uq_gebruikers_email (email),
-      INDEX idx_gebruikers_organisatie (organisatieId, isDeleted)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-  `);
-
-  await query(`
-    CREATE TABLE IF NOT EXISTS bestuurstaken (
-      id INT NOT NULL AUTO_INCREMENT,
-      organisatieId INT NOT NULL,
-      naam VARCHAR(120) NOT NULL,
-      isDeleted TINYINT(1) NOT NULL DEFAULT 0,
-      PRIMARY KEY (id),
-      INDEX idx_bestuurstaken_organisatie (organisatieId, isDeleted),
-      INDEX idx_bestuurstaken_naam (naam)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-  `);
-
-  await query(`
-    CREATE TABLE IF NOT EXISTS bestuurstaak_gebruikers (
-      bestuurstaakId INT NOT NULL,
-      gebruikerId INT NOT NULL,
-      PRIMARY KEY (bestuurstaakId, gebruikerId),
-      INDEX idx_btg_gebruiker (gebruikerId)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-  `);
+  await ensureDatabase();
 };
 
 const getOrCreateOrganisatie = async () => {
@@ -184,14 +150,17 @@ const upsertUsers = async (organisatieId, passwordHash) => {
       [user.email],
     );
 
+    const role = primaryRole(user.roles);
+
     if (existing.length > 0) {
       await query(
         `UPDATE gebruikers
          SET naam = ?, wachtwoord = ?, role = ?, organisatieId = ?, isDeleted = 0
          WHERE email = ?`,
-        [user.naam, passwordHash, user.role, organisatieId, user.email],
+        [user.naam, passwordHash, role, organisatieId, user.email],
       );
       idsByEmail[user.email] = existing[0].gebruikerId;
+      await replaceRoles(pool, existing[0].gebruikerId, user.roles);
       updated.push(user.email);
       continue;
     }
@@ -200,10 +169,11 @@ const upsertUsers = async (organisatieId, passwordHash) => {
       `INSERT INTO gebruikers
        (naam, email, wachtwoord, role, organisatieId, isDeleted)
        VALUES (?, ?, ?, ?, ?, 0)`,
-      [user.naam, user.email, passwordHash, user.role, organisatieId],
+      [user.naam, user.email, passwordHash, role, organisatieId],
     );
 
     idsByEmail[user.email] = result.insertId;
+    await replaceRoles(pool, result.insertId, user.roles);
     created.push(user.email);
   }
 
@@ -302,7 +272,7 @@ const run = async () => {
     toegevoegd: created,
     bijgewerkt: updated,
     gedeactiveerd: deactivated.map((user) => `${user.naam} <${user.email}>`),
-    accounts: USERS.map((user) => `${user.role}: ${user.email}`),
+    accounts: USERS.map((user) => `${user.roles.join(", ")}: ${user.email}`),
   });
 };
 

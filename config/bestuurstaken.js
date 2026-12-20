@@ -39,10 +39,13 @@ export const FIXED_BESTUURSTAKEN = [
   "Tentverantwoordelijke",
   "Subsidies",
   "Werkgroep fuif",
+  "Wat als geen fuif",
   "Werkgroep kaas & wijn",
   "Werkgroep dia-avond",
   "Werkgroep ledenwerving",
   "Werkgroep startdag + zomerbar",
+  "Werkgroep verkoop",
+  "Werkgroep streekbierenavond",
   "Werkgroep bedankingsfeestje",
   "OLF",
 ];
@@ -61,7 +64,7 @@ export const ensureFixedBestuurstakenForOrganisatie = async (
       `UPDATE bestuurstaken
        SET naam = ?
        WHERE organisatieId = ?
-         AND BINARY naam = ?
+         AND naam = ?
          AND isDeleted = 0`,
       [newNaam, organisatieId, oldNaam],
     );

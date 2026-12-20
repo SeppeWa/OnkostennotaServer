@@ -12,11 +12,11 @@ dotenv.config({
 export const getRequiredEnv = (name) => {
   const value = process.env[name];
 
-  if (!value) {
-    throw new Error(`${name} ontbreekt in OnkostenPlannerServer/.env`);
+  if (!value || !value.trim()) {
+    throw new Error(`${name} ontbreekt in environment variables (of .env)`);
   }
 
-  return value;
+  return value.trim();
 };
 
 export const getOptionalEnv = (name, fallback = "") => {

@@ -1,16 +1,9 @@
 import "../config/env.js";
 import pool from "../config/db.js";
+import { ensureDatabase } from "../config/schema.js";
 
 const run = async () => {
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS onkosten_fotos (
-      fotoId INT NOT NULL AUTO_INCREMENT,
-      onkostenId INT NOT NULL,
-      fotoKey VARCHAR(255) NOT NULL,
-      PRIMARY KEY (fotoId),
-      INDEX idx_onkosten_fotos_onkost (onkostenId)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-  `);
+  await ensureDatabase();
 
   const [legacy] = await pool.query(
     `SELECT onkostenId, fotoKey

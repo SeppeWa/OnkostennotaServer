@@ -1,8 +1,33 @@
 import pool from "../config/db.js";
-import { supabaseAdmin, TICKET_BUCKET } from "../config/supabase.js";
+import {
+  ensureTicketBucket,
+  supabaseAdmin,
+  TICKET_BUCKET,
+} from "../config/supabase.js";
+import { userHasRole } from "../config/roles.js";
 import { MAX_TICKET_PHOTOS } from "../middleware/uploadTicket.js";
 
-const SIGNED_FOTO_TTL_SECONDS = 60;
+const SIGNED_FOTO_TTL_SECONDS = 300;
+
+const getTodayBelgiumDate = () =>
+  new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Brussels" }).format(
+    new Date(),
+  );
+
+const parsePrijs = (value) => {
+  if (typeof value === "number") {
+    return Number.isFinite(value) && value >= 0
+      ? Math.round(value * 100) / 100
+      : null;
+  }
+  const normalized = String(value ?? "")
+    .trim()
+    .replace(",", ".");
+  if (!normalized) return null;
+  const parsed = Number(normalized);
+  if (!Number.isFinite(parsed) || parsed < 0) return null;
+  return Math.round(parsed * 100) / 100;
+};
 
 const sanitizeFileName = (name) => {
   const cleaned = (name || "ticket")
@@ -148,7 +173,7 @@ const attachYearCodes = (rows) => {
 };
 
 const getEffectiveCode = (item) =>
-  normalizeCode(item?.code) || normalizeCode(item?.yearCode);
+  normalizeCode(item?.yearCode) || normalizeCode(item?.code);
 
 const getNextYearCode = async (executor, organisatieId, year) => {
   const yy = String(year).slice(-2);
@@ -175,7 +200,7 @@ const ensureCodeInList = async (executor, organisatieId, code) => {
   await executor.query(
     `INSERT INTO onkosten_codes (organisatieId, code)
      VALUES (?, ?)
-     ON DUPLICATE KEY UPDATE code = VALUES(code)`,
+     ON CONFLICT (organisatieId, code) DO NOTHING`,
     [organisatieId, code],
   );
 };
@@ -197,85 +222,26 @@ export const getOnkostenCodes = async (req, res) => {
   }
 };
 
-export const addOnkostenCode = async (req, res) => {
-  const code = normalizeCode(req.body?.code);
-
-  if (!code) {
-    return res.status(400).json({ message: "Code is verplicht" });
-  }
-
-  if (code.length > 50) {
-    return res.status(400).json({ message: "Code is te lang" });
-  }
-
-  try {
-    await pool.query(
-      `INSERT INTO onkosten_codes (organisatieId, code)
-       VALUES (?, ?)
-       ON DUPLICATE KEY UPDATE code = VALUES(code)`,
-      [req.user.organisatieId, code],
-    );
-
-    res.status(201).json({ code });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: "Database insert error" });
-  }
+export const addOnkostenCode = async (_req, res) => {
+  return res.status(403).json({
+    message: "Codes worden automatisch toegekend en kunnen niet worden aangepast",
+  });
 };
 
-export const deleteOnkostenCode = async (req, res) => {
-  const code = normalizeCode(req.params?.code);
-
-  if (!code) {
-    return res.status(400).json({ message: "Code is verplicht" });
-  }
-
-  const connection = await pool.getConnection();
-
-  try {
-    await connection.beginTransaction();
-
-    await connection.query(
-      `UPDATE onkostennotas o
-       JOIN gebruikers g ON o.gebruikerId = g.gebruikerId
-       SET o.code = NULL
-       WHERE g.organisatieId = ? AND o.code = ?`,
-      [req.user.organisatieId, code],
-    );
-
-    const [result] = await connection.query(
-      `DELETE FROM onkosten_codes
-       WHERE organisatieId = ? AND code = ?`,
-      [req.user.organisatieId, code],
-    );
-
-    if (result.affectedRows === 0) {
-      await connection.rollback();
-      return res.status(404).json({ message: "Code niet gevonden" });
-    }
-
-    await connection.commit();
-    res.json({ message: "Code verwijderd" });
-  } catch (err) {
-    try {
-      await connection.rollback();
-    } catch (rollbackErr) {
-      console.error(rollbackErr);
-    }
-    console.error(err);
-    res.status(500).json({ error: "Database delete error" });
-  } finally {
-    connection.release();
-  }
+export const deleteOnkostenCode = async (_req, res) => {
+  return res.status(403).json({
+    message: "Codes worden automatisch toegekend en kunnen niet worden aangepast",
+  });
 };
 
 export const getAllOnkosten = async (req, res) => {
   try {
     const [rows] = await pool.query(
       `
-      SELECT o.*, g.naam
+      SELECT o.*, g.naam, betaler.naam AS betaaldDoorNaam
       FROM onkostennotas o
       JOIN gebruikers g ON o.gebruikerId = g.gebruikerId
+      LEFT JOIN gebruikers betaler ON betaler.gebruikerId = o.betaaldDoorId
       WHERE g.organisatieId = ?
       ORDER BY o.datum DESC, o.onkostenId DESC
     `,
@@ -284,6 +250,7 @@ export const getAllOnkosten = async (req, res) => {
 
     res.json(await serializeOnkosten(rows));
   } catch (err) {
+    console.error(err);
     res.status(500).json({ error: "Database error" });
   }
 };
@@ -292,13 +259,42 @@ export const getOnkostenByGebruikerId = async (req, res) => {
   const { gebruikerId } = req.params;
   try {
     const [rows] = await pool.query(
-      `SELECT *
-       FROM onkostennotas
-       WHERE gebruikerId = ?
-       ORDER BY datum DESC, onkostenId DESC`,
-      [gebruikerId],
+      `SELECT o.*, g.naam, betaler.naam AS betaaldDoorNaam
+       FROM onkostennotas o
+       JOIN gebruikers g ON o.gebruikerId = g.gebruikerId
+       LEFT JOIN gebruikers betaler ON betaler.gebruikerId = o.betaaldDoorId
+       WHERE o.gebruikerId = ? AND g.organisatieId = ?
+       ORDER BY o.datum DESC, o.onkostenId DESC`,
+      [gebruikerId, req.user.organisatieId],
     );
-    res.json(await serializeOnkosten(rows));
+
+    if (rows.length === 0) {
+      return res.json([]);
+    }
+
+    const [orgRows] = await pool.query(
+      `SELECT o.onkostenId, o.datum
+       FROM onkostennotas o
+       JOIN gebruikers g ON o.gebruikerId = g.gebruikerId
+       WHERE g.organisatieId = ?`,
+      [req.user.organisatieId],
+    );
+    const orgYearCodes = new Map(
+      attachYearCodes(orgRows).map((row) => [
+        Number(row.onkostenId),
+        row.yearCode,
+      ]),
+    );
+
+    await attachFotoCounts(rows);
+    for (const row of rows) {
+      const sortable = getSortableDate(row.datum);
+      if (sortable) row.datum = sortable;
+      const orgCode = orgYearCodes.get(Number(row.onkostenId));
+      if (orgCode) row.yearCode = orgCode;
+    }
+
+    res.json(rows.map(serializeOnkost));
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: "Database error" });
@@ -306,18 +302,19 @@ export const getOnkostenByGebruikerId = async (req, res) => {
 };
 
 export const addOnkost = async (req, res) => {
-  const { omschrijving, status, prijs } = req.body;
+  const omschrijving = (req.body?.omschrijving ?? "").toString().trim();
+  const status = (req.body?.status ?? "").toString().trim();
+  const prijs = parsePrijs(req.body?.prijs);
   const gebruikerId = req.user?.gebruikerId;
 
-  const datum = new Date(Date.now()).toISOString().split("T")[0];
-  if (
-    !datum ||
-    !omschrijving ||
-    !status ||
-    prijs === undefined ||
-    prijs === null
-  ) {
-    return res.status(400).json({ error: "Vul alle verplichte velden in." });
+  const datum = getTodayBelgiumDate();
+  if (!datum || !omschrijving || !status || prijs === null) {
+    return res
+      .status(400)
+      .json({
+        message: "Vul alle verplichte velden correct in.",
+        error: "Vul alle verplichte velden in.",
+      });
   }
 
   const files = req.ticketFiles || [];
@@ -331,6 +328,10 @@ export const addOnkost = async (req, res) => {
   const uploadedKeys = [];
 
   try {
+    if (files.length > 0) {
+      await ensureTicketBucket();
+    }
+
     const year = getYearFromDatum(datum);
     const code = year
       ? await getNextYearCode(pool, req.user.organisatieId, year)
@@ -408,7 +409,7 @@ export const getOnkostFotos = async (req, res) => {
 
   try {
     const [onkosten] = await pool.query(
-      `SELECT o.onkostenId, o.fotoKey
+      `SELECT o.onkostenId, o.gebruikerId, o.fotoKey
        FROM onkostennotas o
        JOIN gebruikers g ON o.gebruikerId = g.gebruikerId
        WHERE o.onkostenId = ? AND g.organisatieId = ?`,
@@ -417,6 +418,11 @@ export const getOnkostFotos = async (req, res) => {
 
     if (onkosten.length === 0) {
       return res.status(404).json({ message: "Onkost niet gevonden" });
+    }
+
+    const isOwner = Number(onkosten[0].gebruikerId) === Number(req.user.gebruikerId);
+    if (!isOwner && !userHasRole(req.user, "kassier", "admin")) {
+      return res.status(403).json({ message: "Toegang geweigerd" });
     }
 
     const keys = await getFotoKeysForOnkost(pool, id, onkosten[0].fotoKey);
@@ -451,18 +457,27 @@ export const getOnkostFotos = async (req, res) => {
 
 export const updateOnkostStatus = async (req, res) => {
   const { id } = req.params;
-  const { status } = req.body;
+  const status = (req.body?.status ?? "").toString().trim();
 
   try {
-    if (req.user.role !== "kassier") {
+    if (!userHasRole(req.user, "kassier", "admin")) {
       return res
         .status(403)
         .json({ message: "Alleen kassiers mogen dit doen" });
     }
 
+    if (!status) {
+      return res.status(400).json({ message: "Status is verplicht" });
+    }
+
     const [result] = await pool.query(
-      "UPDATE onkostennotas SET status = ? WHERE onkostenId = ?",
-      [status, id],
+      `UPDATE onkostennotas o
+       SET status = ?
+       FROM gebruikers g
+       WHERE o.gebruikerId = g.gebruikerId
+         AND o.onkostenId = ?
+         AND g.organisatieId = ?`,
+      [status, id, req.user.organisatieId],
     );
 
     if (result.affectedRows === 0) {
@@ -478,56 +493,55 @@ export const updateOnkostStatus = async (req, res) => {
 
 export const betaalOnkost = async (req, res) => {
   const { id } = req.params;
-  let code = normalizeCode(req.body?.code);
 
   try {
-    if (req.user.role !== "kassier") {
+    if (!userHasRole(req.user, "kassier", "admin")) {
       return res
         .status(403)
         .json({ message: "Alleen kassiers mogen dit doen" });
     }
 
-    if (!code) {
-      const [currentRows] = await pool.query(
+    const [currentRows] = await pool.query(
+      `SELECT o.*
+       FROM onkostennotas o
+       JOIN gebruikers g ON o.gebruikerId = g.gebruikerId
+       WHERE o.onkostenId = ? AND g.organisatieId = ?`,
+      [id, req.user.organisatieId],
+    );
+    const current = currentRows[0];
+
+    if (!current) {
+      return res.status(404).json({ message: "Onkost niet gevonden" });
+    }
+
+    const year = getYearFromDatum(current.datum);
+    let code = normalizeCode(current.code);
+
+    if (year) {
+      const [yearRows] = await pool.query(
         `SELECT o.*
          FROM onkostennotas o
          JOIN gebruikers g ON o.gebruikerId = g.gebruikerId
-         WHERE o.onkostenId = ? AND g.organisatieId = ?`,
-        [id, req.user.organisatieId],
+         WHERE g.organisatieId = ? AND YEAR(o.datum) = ?`,
+        [req.user.organisatieId, year],
       );
-      const current = currentRows[0];
-      const year = getYearFromDatum(current?.datum);
-
-      if (current && year) {
-        const [yearRows] = await pool.query(
-          `SELECT o.*
-           FROM onkostennotas o
-           JOIN gebruikers g ON o.gebruikerId = g.gebruikerId
-           WHERE g.organisatieId = ? AND YEAR(o.datum) = ?`,
-          [req.user.organisatieId, year],
-        );
-        const withCodes = attachYearCodes(yearRows).find(
-          (row) => Number(row.onkostenId) === Number(id),
-        );
-        code = getEffectiveCode(withCodes);
-      }
+      const withCodes = attachYearCodes(yearRows).find(
+        (row) => Number(row.onkostenId) === Number(id),
+      );
+      code = getEffectiveCode(withCodes);
     }
 
     if (!code) {
-      return res.status(400).json({ message: "Code is verplicht" });
-    }
-
-    if (code.length > 50) {
-      return res.status(400).json({ message: "Code is te lang" });
+      return res.status(400).json({ message: "Geen jaarnnummer beschikbaar" });
     }
 
     await ensureCodeInList(pool, req.user.organisatieId, code);
 
     const [result] = await pool.query(
       `UPDATE onkostennotas
-       SET status = 'Betaald', code = ?, datumBetaald = NOW()
+       SET status = 'Betaald', code = ?, datumBetaald = NOW(), betaaldDoorId = ?
        WHERE onkostenId = ? AND status <> 'Betaald'`,
-      [code, id],
+      [code, req.user.gebruikerId, id],
     );
 
     if (result.affectedRows === 0) {
@@ -536,56 +550,26 @@ export const betaalOnkost = async (req, res) => {
         .json({ message: "Onkost is al betaald of niet gevonden" });
     }
 
-    res.json({ message: "Onkost betaald", code });
+    const [payerRows] = await pool.query(
+      "SELECT naam FROM gebruikers WHERE gebruikerId = ?",
+      [req.user.gebruikerId],
+    );
+
+    res.json({
+      message: "Onkost betaald",
+      code,
+      betaaldDoorNaam: payerRows[0]?.naam || "",
+    });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: "Database update error" });
   }
 };
 
-export const updateOnkostCode = async (req, res) => {
-  const { id } = req.params;
-  const code = normalizeCode(req.body?.code);
-
-  if (!code) {
-    return res.status(400).json({ message: "Code is verplicht" });
-  }
-
-  if (code.length > 50) {
-    return res.status(400).json({ message: "Code is te lang" });
-  }
-
-  try {
-    if (req.user.role !== "kassier") {
-      return res
-        .status(403)
-        .json({ message: "Alleen kassiers mogen dit doen" });
-    }
-
-    await pool.query(
-      `INSERT INTO onkosten_codes (organisatieId, code)
-       VALUES (?, ?)
-       ON DUPLICATE KEY UPDATE code = VALUES(code)`,
-      [req.user.organisatieId, code],
-    );
-
-    const [result] = await pool.query(
-      `UPDATE onkostennotas o
-       JOIN gebruikers g ON o.gebruikerId = g.gebruikerId
-       SET o.code = ?
-       WHERE o.onkostenId = ? AND g.organisatieId = ?`,
-      [code, id, req.user.organisatieId],
-    );
-
-    if (result.affectedRows === 0) {
-      return res.status(404).json({ message: "Onkost niet gevonden" });
-    }
-
-    res.json({ message: "Code aangepast" });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: "Database update error" });
-  }
+export const updateOnkostCode = async (_req, res) => {
+  return res.status(403).json({
+    message: "Codes worden automatisch toegekend en kunnen niet worden aangepast",
+  });
 };
 
 export const gebruikerDeleteEigenOnkost = async (req, res) => {

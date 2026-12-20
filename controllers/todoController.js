@@ -3,6 +3,7 @@ import {
   FIXED_BESTUURSTAKEN,
   ensureFixedBestuurstakenForOrganisatie,
 } from "../config/bestuurstaken.js";
+import { attachRolesToUsers, userHasRole } from "../config/roles.js";
 
 const TODO_STATUS = {
   ACTIEF: "ACTIEF",
@@ -11,7 +12,35 @@ const TODO_STATUS = {
 
 const TODO_MANAGER_ROLES = new Set(["admin", "hoofdleiding"]);
 
-const isTodoManager = (user) => TODO_MANAGER_ROLES.has(user?.role);
+const isTodoManager = (user) => userHasRole(user, ...TODO_MANAGER_ROLES);
+
+const isAssignedToUser = async (todo, user) => {
+  const userId = Number(user?.gebruikerId);
+  if (!Number.isInteger(userId) || userId <= 0) return false;
+
+  const assignedDirectly = (todo.assignedGebruikers || []).some(
+    (item) => Number(item.gebruikerId) === userId,
+  );
+  if (assignedDirectly) return true;
+
+  const bestuurstaakIds = (todo.assignedBestuurstaken || [])
+    .map((item) => Number(item.id))
+    .filter((id) => Number.isInteger(id) && id > 0);
+
+  if (bestuurstaakIds.length === 0) return false;
+
+  const placeholders = bestuurstaakIds.map(() => "?").join(", ");
+  const [rows] = await pool.query(
+    `SELECT 1
+     FROM bestuurstaak_gebruikers
+     WHERE gebruikerId = ?
+       AND bestuurstaakId IN (${placeholders})
+     LIMIT 1`,
+    [userId, ...bestuurstaakIds],
+  );
+
+  return rows.length > 0;
+};
 
 const normalizeIdList = (value) =>
   Array.from(
@@ -173,7 +202,7 @@ export const getTodoGebruikers = async (req, res) => {
       [req.user.organisatieId],
     );
 
-    res.json(rows);
+    res.json(await attachRolesToUsers(rows));
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: "Database error" });
@@ -233,7 +262,7 @@ export const getBestuurstakenOverzicht = async (req, res) => {
          AND isDeleted = 0
          AND naam IN (${fixedPlaceholders})
        GROUP BY naam
-       ORDER BY FIELD(naam, ${fixedPlaceholders})`,
+       ORDER BY array_position(ARRAY[${fixedPlaceholders}]::varchar[], naam)`,
       [req.user.organisatieId, ...FIXED_BESTUURSTAKEN, ...FIXED_BESTUURSTAKEN],
     );
 
@@ -270,14 +299,20 @@ export const getBestuurstakenOverzicht = async (req, res) => {
       [...FIXED_BESTUURSTAKEN, req.user.organisatieId],
     );
 
+    const gebruikersMetRollen = await attachRolesToUsers(
+      gebruikers
+        .filter((gebruiker) => !userHasRole(gebruiker, "admin"))
+        .map((gebruiker) => ({
+          ...gebruiker,
+          bestuurstaken: parseJsonArray(gebruiker.bestuurstaken).filter(
+            (taak) => taak && taak.id,
+          ),
+        })),
+    );
+
     res.json({
       bestuurstaken,
-      gebruikers: gebruikers.map((gebruiker) => ({
-        ...gebruiker,
-        bestuurstaken: parseJsonArray(gebruiker.bestuurstaken).filter(
-          (taak) => taak && taak.id,
-        ),
-      })),
+      gebruikers: gebruikersMetRollen,
     });
   } catch (err) {
     console.error(err);
@@ -580,10 +615,10 @@ export const updateGebruikerBestuurstaken = async (req, res) => {
 
     const fixedPlaceholders = fixedBestuurstakenPlaceholders();
     await connection.query(
-      `DELETE btg
-       FROM bestuurstaak_gebruikers btg
-       JOIN bestuurstaken bt ON bt.id = btg.bestuurstaakId
-       WHERE btg.gebruikerId = ?
+      `DELETE FROM bestuurstaak_gebruikers AS btg
+       USING bestuurstaken AS bt
+       WHERE bt.id = btg.bestuurstaakId
+         AND btg.gebruikerId = ?
          AND bt.organisatieId = ?
          AND bt.naam IN (${fixedPlaceholders})`,
       [gebruikerId, req.user.organisatieId, ...FIXED_BESTUURSTAKEN],
@@ -639,12 +674,19 @@ export const updateGebruikerBestuurstaken = async (req, res) => {
 
     const updated = updatedRows[0];
 
-    res.json({
-      ...updated,
-      bestuurstaken: parseJsonArray(updated.bestuurstaken).filter(
-        (taak) => taak && taak.id,
-      ),
-    });
+    const [updatedWithRoles] = await attachRolesToUsers(
+      [
+        {
+          ...updated,
+          bestuurstaken: parseJsonArray(updated.bestuurstaken).filter(
+            (taak) => taak && taak.id,
+          ),
+        },
+      ],
+      connection,
+    );
+
+    res.json(updatedWithRoles);
   } catch (err) {
     try {
       await connection.rollback();
@@ -791,10 +833,11 @@ export const updateStatusTodo = async (req, res) => {
       return res.json(current);
     }
 
-    if (requestedStatus === TODO_STATUS.ACTIEF && !isTodoManager(req.user)) {
-      return res
-        .status(403)
-        .json({ message: "Alleen hoofdleiding of admin mag een todo heropenen" });
+    const assignedToMe = await isAssignedToUser(current, req.user);
+    if (!assignedToMe) {
+      return res.status(403).json({
+        message: "Je kan alleen je eigen todo's afvinken of ongedaan maken.",
+      });
     }
 
     if (requestedStatus === TODO_STATUS.AFGEROND) {

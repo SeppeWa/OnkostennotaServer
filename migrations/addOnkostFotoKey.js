@@ -1,23 +1,10 @@
 import "../config/env.js";
 import pool from "../config/db.js";
+import { ensureDatabase } from "../config/schema.js";
 
 const run = async () => {
-  const [columns] = await pool.query(
-    `SELECT COLUMN_NAME
-     FROM INFORMATION_SCHEMA.COLUMNS
-     WHERE TABLE_SCHEMA = DATABASE()
-       AND TABLE_NAME = 'onkostennotas'
-       AND COLUMN_NAME = 'fotoKey'`,
-  );
-
-  if (columns.length === 0) {
-    await pool.query(
-      "ALTER TABLE onkostennotas ADD COLUMN fotoKey VARCHAR(255) NULL",
-    );
-    console.log("Kolom fotoKey toegevoegd.");
-  } else {
-    console.log("Kolom fotoKey bestaat al.");
-  }
+  await ensureDatabase();
+  console.log("Kolom fotoKey staat in het schema.");
 };
 
 run()

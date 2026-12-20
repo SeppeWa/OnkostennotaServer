@@ -1,4 +1,4 @@
-// middleware/authz.js
+import { userHasRole } from "../config/roles.js";
 
 /**
  * Require that a user is authenticated (req.user must exist).
@@ -20,7 +20,7 @@ export const requireRoles = (...allowedRoles) => {
     if (!req.user) {
       return res.status(401).json({ message: "Niet ingelogd" });
     }
-    if (!allowedRoles.includes(req.user.role)) {
+    if (!userHasRole(req.user, ...allowedRoles)) {
       return res.status(403).json({ message: "Toegang geweigerd" });
     }
     next();

@@ -1,6 +1,23 @@
-const PREVIEW_COUNT = 3;
+import ical from "node-ical";
+import "../config/env.js";
+
 const CACHE_MS = 5 * 60 * 1000;
-const HORIZON_DAYS = 180;
+const LOOKBACK_MONTHS = 6;
+const LOOKAHEAD_MONTHS = 12;
+const MAX_EVENTS = 500;
+
+const getCalendarWindow = (now = new Date()) => ({
+  start: new Date(now.getFullYear(), now.getMonth() - LOOKBACK_MONTHS, 1),
+  end: new Date(
+    now.getFullYear(),
+    now.getMonth() + LOOKAHEAD_MONTHS + 1,
+    0,
+    23,
+    59,
+    59,
+    999,
+  ),
+});
 
 let cache = {
   expiresAt: 0,
@@ -84,16 +101,56 @@ const serializeEvent = ({
   allDay: Boolean(allDay),
 });
 
+const parseLimit = (value) => {
+  const parsed = Number.parseInt(value, 10);
+  if (!Number.isInteger(parsed) || parsed <= 0) return null;
+  return Math.min(parsed, MAX_EVENTS);
+};
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const isTransientFetchError = (err) => {
+  const code = err?.cause?.code || err?.code;
+  return (
+    code === "UND_ERR_CONNECT_TIMEOUT" ||
+    code === "ETIMEDOUT" ||
+    code === "ECONNRESET" ||
+    code === "EAI_AGAIN" ||
+    err?.name === "TimeoutError"
+  );
+};
+
+const fetchExternal = async (url, options = {}) => {
+  let lastError;
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      return await fetch(url, {
+        ...options,
+        signal: AbortSignal.timeout(12_000),
+      });
+    } catch (err) {
+      lastError = err;
+      if (attempt === 1 || !isTransientFetchError(err)) throw err;
+      await sleep(250);
+    }
+  }
+
+  throw lastError;
+};
+
 const fetchFromGoogleApi = async (calendarId, apiKey) => {
+  const window = getCalendarWindow();
   const params = new URLSearchParams({
     key: apiKey,
-    timeMin: new Date().toISOString(),
-    maxResults: String(PREVIEW_COUNT),
+    timeMin: window.start.toISOString(),
+    timeMax: window.end.toISOString(),
+    maxResults: String(MAX_EVENTS),
     singleEvents: "true",
     orderBy: "startTime",
   });
 
-  const response = await fetch(
+  const response = await fetchExternal(
     `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events?${params}`,
   );
 
@@ -118,10 +175,16 @@ const fetchFromGoogleApi = async (calendarId, apiKey) => {
       });
     })
     .filter((item) => item.start)
-    .slice(0, PREVIEW_COUNT);
+    .slice(0, MAX_EVENTS);
 };
 
-const collectIcsOccurrences = (event, now, horizon) => {
+const overlapsWindow = (start, end, rangeStart, rangeEnd) => {
+  if (!start || start > rangeEnd) return false;
+  const eventEnd = end && end > start ? end : start;
+  return eventEnd >= rangeStart;
+};
+
+const collectIcsOccurrences = (event, rangeStart, rangeEnd) => {
   const occurrences = [];
   const start = toDate(event.start);
   const end = toDate(event.end);
@@ -129,7 +192,7 @@ const collectIcsOccurrences = (event, now, horizon) => {
   const allDay = isAllDayDate(event.start) || event.datetype === "date";
 
   if (event.rrule) {
-    const dates = event.rrule.between(now, horizon, true);
+    const dates = event.rrule.between(rangeStart, rangeEnd, true);
     const excluded = new Set(
       Object.values(event.exdate || {}).map((value) => toDate(value)?.getTime()),
     );
@@ -152,8 +215,7 @@ const collectIcsOccurrences = (event, now, horizon) => {
       const recurrenceStart = toDate(recurrence.start);
       if (
         !recurrenceStart ||
-        recurrenceStart < now ||
-        recurrenceStart > horizon
+        !overlapsWindow(recurrenceStart, toDate(recurrence.end), rangeStart, rangeEnd)
       ) {
         continue;
       }
@@ -171,38 +233,23 @@ const collectIcsOccurrences = (event, now, horizon) => {
     return occurrences;
   }
 
-  if (!start) return occurrences;
+  if (!overlapsWindow(start, end, rangeStart, rangeEnd)) return occurrences;
 
-  if (start >= now && start <= horizon) {
-    occurrences.push({
-      start,
-      end,
-      allDay,
-      title: event.summary,
-      location: event.location,
-      url: event.url,
-      id: event.uid || start.toISOString(),
-    });
-    return occurrences;
-  }
-
-  if (end && start < now && end >= now) {
-    occurrences.push({
-      start,
-      end,
-      allDay,
-      title: event.summary,
-      location: event.location,
-      url: event.url,
-      id: event.uid || start.toISOString(),
-    });
-  }
+  occurrences.push({
+    start,
+    end,
+    allDay,
+    title: event.summary,
+    location: event.location,
+    url: event.url,
+    id: event.uid || start.toISOString(),
+  });
 
   return occurrences;
 };
 
 const fetchFromIcs = async (icsUrl) => {
-  const preview = await fetch(icsUrl, {
+  const preview = await fetchExternal(icsUrl, {
     headers: { "User-Agent": "OnkostenPlanner/1.0" },
   });
 
@@ -216,19 +263,28 @@ const fetchFromIcs = async (icsUrl) => {
     throw new Error(`Google iCal-feed gaf ${preview.status} terug`);
   }
 
-  const ical = (await import("node-ical")).default;
   const body = await preview.text();
   const events = ical.sync.parseICS(body);
+  const { start: rangeStart, end: rangeEnd } = getCalendarWindow();
   const now = new Date();
-  const horizon = new Date(now);
-  horizon.setDate(horizon.getDate() + HORIZON_DAYS);
 
-  return Object.values(events)
+  const collected = Object.values(events)
     .filter((event) => event?.type === "VEVENT")
-    .flatMap((event) => collectIcsOccurrences(event, now, horizon))
-    .sort((a, b) => a.start.getTime() - b.start.getTime())
-    .slice(0, PREVIEW_COUNT)
-    .map(serializeEvent);
+    .flatMap((event) => {
+      try {
+        return collectIcsOccurrences(event, rangeStart, rangeEnd);
+      } catch (err) {
+        console.warn("Agenda-item overgeslagen:", event?.summary, err?.message);
+        return [];
+      }
+    })
+    .sort((a, b) => a.start.getTime() - b.start.getTime());
+
+  const nowIndex = collected.findIndex((event) => event.start >= now);
+  const anchor = nowIndex === -1 ? collected.length : nowIndex;
+  const sliceStart = Math.max(0, anchor - Math.floor(MAX_EVENTS / 4));
+
+  return collected.slice(sliceStart, sliceStart + MAX_EVENTS).map(serializeEvent);
 };
 
 export const getUpcomingCalendarEvents = async (req, res) => {
@@ -242,8 +298,25 @@ export const getUpcomingCalendarEvents = async (req, res) => {
     });
   }
 
+  const limit = parseLimit(req.query.limit);
+  const respond = (payload) => {
+    const events = limit
+      ? payload.events
+          .filter((event) => {
+            const end = event.end ? new Date(event.end) : new Date(event.start);
+            return end >= new Date();
+          })
+          .slice(0, limit)
+      : payload.events;
+
+    return res.json({
+      ...payload,
+      events,
+    });
+  };
+
   if (cache.payload && Date.now() < cache.expiresAt) {
-    return res.json(cache.payload);
+    return respond(cache.payload);
   }
 
   try {
@@ -261,7 +334,8 @@ export const getUpcomingCalendarEvents = async (req, res) => {
       expiresAt: Date.now() + CACHE_MS,
       payload,
     };
-    res.json(payload);
+
+    respond(payload);
   } catch (err) {
     console.error("Google Agenda laden mislukt:", err);
     if (err.code === "CALENDAR_NOT_PUBLIC") {

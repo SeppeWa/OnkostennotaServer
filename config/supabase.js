@@ -14,7 +14,9 @@ export const supabaseAdmin = createClient(
   },
 );
 
-export const ensureTicketBucket = async () => {
+let bucketReadyPromise = null;
+
+const createOrVerifyTicketBucket = async () => {
   const { data: buckets, error: listError } = await supabaseAdmin.storage.listBuckets();
   if (listError) throw listError;
 
@@ -23,7 +25,7 @@ export const ensureTicketBucket = async () => {
 
   const { error: createError } = await supabaseAdmin.storage.createBucket(TICKET_BUCKET, {
     public: false,
-    fileSizeLimit: "8MB",
+    fileSizeLimit: 8 * 1024 * 1024,
     allowedMimeTypes: [
       "image/jpeg",
       "image/png",
@@ -36,4 +38,14 @@ export const ensureTicketBucket = async () => {
   if (createError && !/already exists/i.test(createError.message || "")) {
     throw createError;
   }
+};
+
+export const ensureTicketBucket = () => {
+  if (!bucketReadyPromise) {
+    bucketReadyPromise = createOrVerifyTicketBucket().catch((err) => {
+      bucketReadyPromise = null;
+      throw err;
+    });
+  }
+  return bucketReadyPromise;
 };

@@ -4,6 +4,7 @@ import {
   adminCreateUser,
   adminDeleteUser,
   authenticate,
+  getMe,
   getAllGebruikers,
   updateGebruikerRole,
   forgotPassword,
@@ -13,9 +14,10 @@ import {
 
 const router = express.Router();
 
-import { requireAdmin, requireTodoManager } from "../middleware/auth.js";
+import { requireTodoManager } from "../middleware/auth.js";
 
 router.post("/login", login);
+router.get("/me", authenticate, getMe);
 router.post("/forgot-password", forgotPassword);
 router.get("/reset-password", verifyResetToken);
 router.post("/reset-password", resetPassword);
@@ -30,7 +32,7 @@ router.get("/gebruikers", authenticate, requireTodoManager, getAllGebruikers);
 router.put(
   "/gebruikers/:id/role",
   authenticate,
-  requireAdmin,
+  requireTodoManager,
   updateGebruikerRole,
 );
 

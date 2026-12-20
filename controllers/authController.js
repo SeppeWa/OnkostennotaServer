@@ -4,6 +4,17 @@ import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
 import { getRequiredEnv } from "../config/env.js";
 import { getFrontendUrl, sendPasswordResetMail } from "../config/mail.js";
+import {
+  ASSIGNABLE_ROLES,
+  attachRolesToUsers,
+  getRolesForGebruiker,
+  getUserRoles,
+  isAdminUser,
+  normalizeRoles,
+  primaryLegacyRole,
+  replaceRoles,
+  userHasRole,
+} from "../config/roles.js";
 
 const RESET_REQUEST_COOLDOWN_MS = 60_000;
 const resetRequests = new Map();
@@ -26,11 +37,18 @@ const isResetRateLimited = (email) => {
 const getJwtSecret = () => getRequiredEnv("JWT_SECRET");
 
 export const login = async (req, res) => {
-  const { email, wachtwoord } = req.body;
+  const email = (req.body?.email ?? "").toString().trim();
+  const wachtwoord = req.body?.wachtwoord;
+
+  if (!email || !wachtwoord) {
+    return res
+      .status(400)
+      .json({ message: "E-mailadres en wachtwoord zijn verplicht" });
+  }
 
   try {
     const [rows] = await pool.query(
-      "SELECT * FROM gebruikers WHERE email = ? AND isDeleted = 0",
+      "SELECT * FROM gebruikers WHERE lower(email) = lower(?) AND isDeleted = 0",
       [email],
     );
 
@@ -49,11 +67,16 @@ export const login = async (req, res) => {
         .json({ message: "Ongeldig e-mailadres of wachtwoord" });
     }
 
+    const roles = await getRolesForGebruiker(gebruiker.gebruikerId);
+    const resolvedRoles = roles.length ? roles : getUserRoles(gebruiker);
+    const role = primaryLegacyRole(resolvedRoles) || gebruiker.role;
+
     const token = jwt.sign(
       {
         gebruikerId: gebruiker.gebruikerId,
-        email,
-        role: gebruiker.role,
+        email: gebruiker.email,
+        role,
+        roles: resolvedRoles,
         organisatieId: gebruiker.organisatieId,
       },
       getJwtSecret(),
@@ -66,7 +89,7 @@ export const login = async (req, res) => {
         gebruikerId: gebruiker.gebruikerId,
         naam: gebruiker.naam,
         email: gebruiker.email,
-        roles: [gebruiker.role],
+        roles: resolvedRoles,
       },
     });
   } catch (err) {
@@ -79,8 +102,10 @@ export const adminCreateUser = async (req, res) => {
   const naam = (req.body?.naam ?? "").toString().trim();
   const email = (req.body?.email ?? "").toString().trim();
   const wachtwoord = req.body?.wachtwoord;
-  const role = req.body?.role || "gebruiker";
-  const allowedRoles = ["gebruiker", "kassier", "hoofdleiding"];
+  const roles = normalizeRoles(
+    req.body?.roles || req.body?.role || ["leiding", "bestuur"],
+  );
+  const allowedRoles = new Set(ASSIGNABLE_ROLES);
 
   if (!naam || !email || !wachtwoord) {
     return res
@@ -88,13 +113,13 @@ export const adminCreateUser = async (req, res) => {
       .json({ message: "Naam, e-mail en wachtwoord zijn verplicht" });
   }
 
-  if (!allowedRoles.includes(role)) {
+  if (roles.length === 0 || roles.some((role) => !allowedRoles.has(role))) {
     return res.status(400).json({ message: "Ongeldige rol" });
   }
 
   try {
     const [existing] = await pool.query(
-      "SELECT gebruikerId FROM gebruikers WHERE email = ?",
+      "SELECT gebruikerId FROM gebruikers WHERE lower(email) = lower(?)",
       [email],
     );
     if (existing.length > 0) {
@@ -102,6 +127,7 @@ export const adminCreateUser = async (req, res) => {
     }
 
     const hashedPassword = await bcrypt.hash(wachtwoord, 10);
+    const role = primaryLegacyRole(roles);
 
     const [result] = await pool.query(
       `INSERT INTO gebruikers 
@@ -110,12 +136,15 @@ export const adminCreateUser = async (req, res) => {
       [naam, email, hashedPassword, role, req.user.organisatieId, 0],
     );
 
+    const savedRoles = await replaceRoles(pool, result.insertId, roles);
+
     res.json({
       message: "Gebruiker succesvol aangemaakt",
       gebruikerId: result.insertId,
       naam,
       email,
       role,
+      roles: savedRoles,
       bestuurstaken: [],
     });
   } catch (err) {
@@ -140,7 +169,8 @@ export const adminDeleteUser = async (req, res) => {
       return res.status(404).json({ message: "Gebruiker niet gevonden" });
     }
 
-    if (existing[0].role === "admin") {
+    const existingRoles = await getRolesForGebruiker(existing[0].gebruikerId);
+    if (isAdminUser({ ...existing[0], roles: existingRoles })) {
       return res.status(403).json({ message: "Admin kan niet verwijderd worden" });
     }
 
@@ -155,7 +185,7 @@ export const adminDeleteUser = async (req, res) => {
     res.status(500).json({ message: "Server error" });
   }
 };
-export const authenticate = (req, res, next) => {
+export const authenticate = async (req, res, next) => {
   const authHeader = req.headers.authorization;
   if (!authHeader)
     return res.status(401).json({ message: "Geen token meegegeven" });
@@ -163,10 +193,69 @@ export const authenticate = (req, res, next) => {
   const token = authHeader.split(" ")[1];
   try {
     const decoded = jwt.verify(token, getJwtSecret());
-    req.user = decoded;
+    const email = String(decoded.email || "").trim().toLowerCase();
+    const [accounts] = await pool.query(
+      `SELECT gebruikerId, email, role, organisatieId, isDeleted
+       FROM gebruikers
+       WHERE lower(email) = ? OR gebruikerId = ?`,
+      [email, decoded.gebruikerId],
+    );
+    const active = accounts.filter((account) => Number(account.isDeleted) === 0);
+    const account =
+      active.find((item) => String(item.email || "").toLowerCase() === email) ||
+      active.find(
+        (item) => Number(item.gebruikerId) === Number(decoded.gebruikerId),
+      );
+
+    if (!account) {
+      return res.status(401).json({ message: "Ongeldige token" });
+    }
+
+    const dbRoles = await getRolesForGebruiker(account.gebruikerId);
+    const roles = dbRoles.length
+      ? dbRoles
+      : getUserRoles({ ...decoded, role: account.role });
+
+    req.user = {
+      ...decoded,
+      gebruikerId: account.gebruikerId,
+      email: account.email,
+      organisatieId: account.organisatieId,
+      roles,
+      role: primaryLegacyRole(roles) || account.role,
+    };
     next();
   } catch (err) {
     return res.status(401).json({ message: "Ongeldige token" });
+  }
+};
+
+export const getMe = async (req, res) => {
+  try {
+    const [rows] = await pool.query(
+      `SELECT gebruikerId, naam, email, role
+       FROM gebruikers
+       WHERE gebruikerId = ? AND isDeleted = 0`,
+      [req.user.gebruikerId],
+    );
+
+    if (rows.length === 0) {
+      return res.status(401).json({ message: "Niet ingelogd" });
+    }
+
+    const [gebruiker] = await attachRolesToUsers(rows);
+
+    res.json({
+      gebruiker: {
+        gebruikerId: gebruiker.gebruikerId,
+        naam: gebruiker.naam,
+        email: gebruiker.email,
+        roles: gebruiker.roles,
+      },
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: "Server error" });
   }
 };
 
@@ -180,7 +269,7 @@ export const getAllGebruikers = async (req, res) => {
       [req.user.organisatieId],
     );
 
-    res.json(rows);
+    res.json(await attachRolesToUsers(rows));
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: "Kon gebruikers niet ophalen" });
@@ -204,7 +293,7 @@ export const forgotPassword = async (req, res) => {
     }
 
     const [rows] = await pool.query(
-      "SELECT gebruikerId, naam, email FROM gebruikers WHERE email = ? AND isDeleted = 0",
+      "SELECT gebruikerId, naam, email FROM gebruikers WHERE lower(email) = lower(?) AND isDeleted = 0",
       [email],
     );
 
@@ -276,10 +365,10 @@ export const resetPassword = async (req, res) => {
       .json({ message: "Token en wachtwoord zijn verplicht" });
   }
 
-  if (String(wachtwoord).length < 8) {
+  if (String(wachtwoord).length < 3) {
     return res
       .status(400)
-      .json({ message: "Wachtwoord moet minstens 8 tekens lang zijn" });
+      .json({ message: "Wachtwoord moet minstens 3 tekens lang zijn" });
   }
 
   try {
@@ -318,24 +407,45 @@ export const resetPassword = async (req, res) => {
 
 export const updateGebruikerRole = async (req, res) => {
   const { id } = req.params;
-  const { role } = req.body;
+  const roles = normalizeRoles(req.body?.roles || req.body?.role);
+  const allowedRoles = new Set(ASSIGNABLE_ROLES);
 
-  const allowedRoles = ["gebruiker", "kassier", "hoofdleiding", "admin"];
-  if (!allowedRoles.includes(role)) {
+  if (userHasRole(req.user, "admin")) {
+    allowedRoles.add("admin");
+  }
+
+  if (roles.length === 0 || roles.some((role) => !allowedRoles.has(role))) {
     return res.status(400).json({ message: "Ongeldige rol" });
   }
 
   try {
-    const [result] = await pool.query(
-      "UPDATE gebruikers SET role = ? WHERE gebruikerId = ? AND organisatieId = ?",
-      [role, id, req.user.organisatieId],
+    const [existing] = await pool.query(
+      `SELECT gebruikerId, role
+       FROM gebruikers
+       WHERE gebruikerId = ? AND organisatieId = ? AND isDeleted = 0`,
+      [id, req.user.organisatieId],
     );
 
-    if (result.affectedRows === 0) {
+    if (existing.length === 0) {
       return res.status(404).json({ message: "Gebruiker niet gevonden" });
     }
 
-    res.json({ message: "Rol bijgewerkt" });
+    const existingRoles = await getRolesForGebruiker(existing[0].gebruikerId);
+    if (
+      isAdminUser({ ...existing[0], roles: existingRoles }) &&
+      !userHasRole(req.user, "admin")
+    ) {
+      return res.status(403).json({ message: "Admin kan niet aangepast worden" });
+    }
+
+    const savedRoles = await replaceRoles(pool, existing[0].gebruikerId, roles);
+
+    res.json({
+      message: "Rollen bijgewerkt",
+      gebruikerId: existing[0].gebruikerId,
+      role: primaryLegacyRole(savedRoles),
+      roles: savedRoles,
+    });
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: "Kon rol niet bijwerken" });
