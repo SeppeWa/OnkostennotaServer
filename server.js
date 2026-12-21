@@ -18,6 +18,7 @@ import kuislijstRoutes from "./routes/kuislijstRoutes.js";
 import ledenlijstRoutes from "./routes/ledenlijstRoutes.js";
 import poefRoutes from "./routes/poefRoutes.js";
 import cors from "cors";
+import { getMailMethod } from "./config/mail.js";
 
 const app = express();
 app.set("trust proxy", 1);
@@ -109,6 +110,7 @@ const startServer = async () => {
   app.listen(PORT, () => {
     console.log(`✅ Server draait op poort ${PORT}`);
     console.log(`🌐 Toegestane CORS origins: ${[...allowedOrigins].join(", ")}`);
+    console.log(`✉️  Mail verzenden via: ${getMailMethod()}`);
   });
 };
 

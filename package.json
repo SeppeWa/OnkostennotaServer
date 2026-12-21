@@ -7,7 +7,9 @@
     "test": "echo \"Error: no test specified\" && exit 1",
     "dev": "nodemon server.js",
     "start": "node server.js",
-    "seed:bestuur": "node migrations/seedNieuwkerken.js"
+    "seed:bestuur": "node migrations/seedNieuwkerken.js",
+    "gmail:auth": "node scripts/gmailAuth.js",
+    "mail:test": "node scripts/testMail.js"
   },
   "keywords": [],
   "author": "",
